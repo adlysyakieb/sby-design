@@ -1,361 +1,201 @@
-"""
-admin/konfirmasi.py - Panel Konfirmasi Pesanan (Terima / Tolak)
-Aplikasi Business Center SMKN 13 Bandung
-"""
-
 import tkinter as tk
 from tkinter import ttk, messagebox
 from db import execute_query, get_connection
 
-PRIMARY    = "#CC0000"
-PRIMARY_DK = "#A00000"
-WHITE      = "#FFFFFF"
-LIGHT_GRAY = "#F5F5F5"
-DARK_TEXT  = "#212121"
-GRAY_TEXT  = "#757575"
-ACCENT_G   = "#2E7D32"
-ACCENT_G_DK= "#1B5E20"
-ACCENT_B   = "#1565C0"
-ROW_ALT    = "#FFF5F5"
-
-STATUS_COLOR = {
-    "pending":  "#E65100",
-    "diterima": "#2E7D32",
-    "ditolak":  "#B71C1C",
-}
-
+# --- PRESTIGE PALETTE ---
+BG_COLOR      = "#F8FAFC"  # Light Slate
+SIDEBAR_COLOR = "#064E3B"  # Deep Emerald
+ACCENT_GREEN  = "#10B981"  # Emerald
+ACCENT_RED    = "#EF4444"  # Rose Red
+TEXT_DARK     = "#0F172A"  # Slate 900
+TEXT_MUTED    = "#64748B"  # Slate 500
+WHITE         = "#FFFFFF"
+BORDER_COLOR  = "#E2E8F0"
 
 class KonfirmasiPanel(tk.Frame):
     def __init__(self, parent, dashboard):
-        super().__init__(parent, bg=LIGHT_GRAY)
+        super().__init__(parent, bg=BG_COLOR)
         self.dashboard    = dashboard
         self.selected_id  = None
         self._filter_val  = "semua"
-        self._build()
-        self._load_pesanan()
+        self._build_ui()
+        self._refresh_data()
 
-    # ── Layout ────────────────────────────────────────────────────────────────
-    def _build(self):
-        # Header
-        hdr = tk.Frame(self, bg=WHITE, height=60)
-        hdr.pack(fill="x")
-        hdr.pack_propagate(False)
-        tk.Label(hdr, text="📋  Konfirmasi Pesanan", font=("Segoe UI", 15, "bold"),
-                 bg=WHITE, fg=DARK_TEXT).pack(side="left", padx=24, pady=14)
-        tk.Button(hdr, text="🔄 Refresh", font=("Segoe UI", 9),
-                  bg=LIGHT_GRAY, fg=DARK_TEXT, relief="flat", padx=10, pady=5,
-                  cursor="hand2", command=self._refresh).pack(side="right", padx=16)
+    def _build_ui(self):
+        # --- HEADER AREA ---
+        header = tk.Frame(self, bg=BG_COLOR, pady=20, padx=30)
+        header.pack(fill="x")
+        
+        title_wrapper = tk.Frame(header, bg=BG_COLOR)
+        title_wrapper.pack(side="left")
+        
+        tk.Label(title_wrapper, text="Daftar Transaksi", font=("Segoe UI", 20, "bold"),
+                 bg=BG_COLOR, fg=TEXT_DARK).pack(anchor="w")
+        tk.Label(title_wrapper, text="Kelola dan pantau aktivitas pesanan masuk hari ini.",
+                 font=("Segoe UI", 10), bg=BG_COLOR, fg=TEXT_MUTED).pack(anchor="w")
 
-        # Filter tabs
-        tab_bar = tk.Frame(self, bg=WHITE)
-        tab_bar.pack(fill="x", padx=20, pady=(8, 0))
+        # --- TOP STATS CARDS (Kyk di gambar) ---
+        stats_frame = tk.Frame(self, bg=BG_COLOR, padx=30)
+        stats_frame.pack(fill="x", pady=(0, 20))
 
-        self.filter_btns = {}
-        filters = [("Semua", "semua"), ("⏳ Pending", "pending"),
-                   ("✅ Diterima", "diterima"), ("❌ Ditolak", "ditolak")]
-        for label, key in filters:
-            btn = tk.Button(tab_bar, text=label, font=("Segoe UI", 9, "bold"),
-                            relief="flat", padx=12, pady=7, cursor="hand2",
-                            command=lambda k=key: self._set_filter(k))
-            btn.pack(side="left", padx=(0, 4))
-            self.filter_btns[key] = btn
-        self._set_filter("semua", init=True)
+        self.cards = {}
+        # Card data: Label, Icon, Color
+        card_data = [
+            ("TOTAL PESANAN", "📦", TEXT_DARK, "total"),
+            ("PENDING", "⏳", "#F59E0B", "pending"),
+            ("DITERIMA", "✅", ACCENT_GREEN, "diterima"),
+            ("DITOLAK", "❌", ACCENT_RED, "ditolak")
+        ]
 
-        # Splitter: kiri = daftar pesanan, kanan = detail
-        paned = tk.PanedWindow(self, orient="horizontal",
-                               bg=LIGHT_GRAY, sashwidth=6, sashrelief="flat")
-        paned.pack(fill="both", expand=True, padx=20, pady=12)
+        for i, (label, icon, col, key) in enumerate(card_data):
+            f = tk.Frame(stats_frame, bg=WHITE, highlightbackground=BORDER_COLOR, 
+                         highlightthickness=1, padx=20, pady=15)
+            f.pack(side="left", expand=True, fill="both", padx=(0, 15) if i < 3 else 0)
+            
+            tk.Label(f, text=f"{icon} {label}", font=("Segoe UI", 8, "bold"), 
+                     bg=WHITE, fg=TEXT_MUTED).pack(anchor="w")
+            
+            val_lbl = tk.Label(f, text="0", font=("Segoe UI", 16, "bold"), bg=WHITE, fg=col)
+            val_lbl.pack(anchor="w", pady=(5, 0))
+            self.cards[key] = val_lbl
 
-        # ── Panel kiri: tabel pesanan ──────────────────────────────────────
-        left_panel = tk.Frame(paned, bg=WHITE)
-        paned.add(left_panel, minsize=380)
+        # --- MAIN CONTENT (Table & Detail) ---
+        content_wrapper = tk.Frame(self, bg=BG_COLOR, padx=30)
+        content_wrapper.pack(fill="both", expand=True)
 
+        # Container Tabel (Kiri)
+        table_container = tk.Frame(content_wrapper, bg=WHITE, highlightbackground=BORDER_COLOR, highlightthickness=1)
+        table_container.pack(side="left", fill="both", expand=True, padx=(0, 20))
+
+        # Filter Buttons inside Table Container
+        filter_bar = tk.Frame(table_container, bg=WHITE, padx=15, pady=15)
+        filter_bar.pack(fill="x")
+        
+        self.btn_filters = {}
+        for text, val in [("Semua", "semua"), ("Pending", "pending"), ("Diterima", "diterima")]:
+            btn = tk.Button(filter_bar, text=text, font=("Segoe UI", 9), bg=WHITE, 
+                            relief="flat", cursor="hand2", padx=15,
+                            command=lambda v=val: self._set_filter(v))
+            btn.pack(side="left", padx=5)
+            self.btn_filters[val] = btn
+        
+        self._set_filter("semua")
+
+        # Treeview Styling
         style = ttk.Style()
-        style.theme_use("default")
-        style.configure("Pesanan.Treeview",
-                        font=("Segoe UI", 9), rowheight=30,
-                        background=WHITE, fieldbackground=WHITE, foreground=DARK_TEXT)
-        style.configure("Pesanan.Treeview.Heading",
-                        font=("Segoe UI", 9, "bold"),
-                        background=PRIMARY, foreground=WHITE, relief="flat")
-        style.map("Pesanan.Treeview",
-                  background=[("selected", "#FFD6D6")],
-                  foreground=[("selected", DARK_TEXT)])
+        style.configure("Modern.Treeview", font=("Segoe UI", 10), rowheight=45, 
+                        background=WHITE, fieldbackground=WHITE, borderwidth=0)
+        style.configure("Modern.Treeview.Heading", font=("Segoe UI", 10, "bold"), 
+                        background="#F8FAFC", foreground=TEXT_DARK, relief="flat")
+        style.map("Modern.Treeview", background=[('selected', '#F1F5F9')], foreground=[('selected', TEXT_DARK)])
 
-        cols = ("ID", "Tanggal", "Total", "Status")
-        self.tree = ttk.Treeview(left_panel, columns=cols,
-                                  show="headings", style="Pesanan.Treeview")
-        self.tree.heading("ID",      text="ID")
-        self.tree.heading("Tanggal", text="Tanggal & Jam")
-        self.tree.heading("Total",   text="Total Harga")
-        self.tree.heading("Status",  text="Status")
+        cols = ("id", "tgl", "total", "status")
+        self.tree = ttk.Treeview(table_container, columns=cols, show="headings", style="Modern.Treeview")
+        
+        headers = {"id": "ORDER ID", "tgl": "TANGGAL", "total": "TOTAL AMOUNT", "status": "STATUS"}
+        for c, h in headers.items():
+            self.tree.heading(c, text=h)
+            self.tree.column(c, anchor="center" if c != "total" else "e", width=100)
 
-        self.tree.column("ID",      width=55,  anchor="center")
-        self.tree.column("Tanggal", width=160, anchor="center")
-        self.tree.column("Total",   width=120, anchor="e")
-        self.tree.column("Status",  width=90,  anchor="center")
+        self.tree.pack(fill="both", expand=True, padx=10, pady=10)
+        self.tree.bind("<<TreeviewSelect>>", self._on_select)
 
-        sb_left = ttk.Scrollbar(left_panel, orient="vertical", command=self.tree.yview)
-        self.tree.configure(yscrollcommand=sb_left.set)
-        sb_left.pack(side="right", fill="y")
-        self.tree.pack(fill="both", expand=True, padx=(8, 0), pady=8)
-        self.tree.bind("<<TreeviewSelect>>", self._on_pesanan_select)
+        # --- DETAIL PANEL (Kanan kyk di gambar Summary) ---
+        self.detail_panel = tk.Frame(content_wrapper, bg=WHITE, width=300, 
+                                     highlightbackground=BORDER_COLOR, highlightthickness=1)
+        self.detail_panel.pack(side="right", fill="y")
+        self.detail_panel.pack_propagate(False)
 
-        # ── Panel kanan: detail pesanan + aksi ────────────────────────────
-        right_panel = tk.Frame(paned, bg=LIGHT_GRAY)
-        paned.add(right_panel, minsize=260)
+        tk.Label(self.detail_panel, text="Ringkasan Pesanan", font=("Segoe UI", 14, "bold"), 
+                 bg=WHITE, fg=TEXT_DARK).pack(pady=20, padx=20, anchor="w")
 
-        # Info pesanan
-        self.info_frame = tk.Frame(right_panel, bg=WHITE)
-        self.info_frame.pack(fill="x", padx=8, pady=(8, 4))
+        self.item_list_frame = tk.Frame(self.detail_panel, bg=WHITE)
+        self.item_list_frame.pack(fill="both", expand=True, padx=20)
 
-        self.lbl_id     = tk.Label(self.info_frame, text="Pilih pesanan →",
-                                    font=("Segoe UI", 12, "bold"),
-                                    bg=WHITE, fg=DARK_TEXT, anchor="w")
-        self.lbl_id.pack(fill="x", padx=12, pady=(12, 2))
+        # Action Buttons di bawah detail
+        self.btn_frame = tk.Frame(self.detail_panel, bg=WHITE, pady=20, padx=20)
+        self.btn_frame.pack(fill="x")
 
-        self.lbl_status = tk.Label(self.info_frame, text="",
-                                    font=("Segoe UI", 10),
-                                    bg=WHITE, fg=GRAY_TEXT, anchor="w")
-        self.lbl_status.pack(fill="x", padx=12, pady=(0, 12))
+        self.btn_approve = tk.Button(self.btn_frame, text="Terima Pesanan", bg=ACCENT_GREEN, fg=WHITE,
+                                     font=("Segoe UI", 10, "bold"), relief="flat", height=2, cursor="hand2",
+                                     command=self._terima_pesanan, state="disabled")
+        self.btn_approve.pack(fill="x", pady=5)
 
-        # Header detail items
-        tk.Label(right_panel, text="Detail Item:", font=("Segoe UI", 10, "bold"),
-                 bg=LIGHT_GRAY, fg=DARK_TEXT, anchor="w").pack(
-                     fill="x", padx=8, pady=(4, 0))
+        self.btn_reject = tk.Button(self.btn_frame, text="Tolak", bg=WHITE, fg=ACCENT_RED,
+                                    font=("Segoe UI", 10, "bold"), relief="flat", cursor="hand2",
+                                    command=self._tolak_pesanan, state="disabled")
+        self.btn_reject.pack(fill="x")
 
-        detail_frame = tk.Frame(right_panel, bg=WHITE)
-        detail_frame.pack(fill="both", expand=True, padx=8, pady=4)
-
-        style.configure("Detail.Treeview",
-                        font=("Segoe UI", 9), rowheight=26,
-                        background=WHITE, fieldbackground=WHITE, foreground=DARK_TEXT)
-        style.configure("Detail.Treeview.Heading",
-                        font=("Segoe UI", 9, "bold"),
-                        background=ACCENT_B, foreground=WHITE, relief="flat")
-
-        det_cols = ("Barang", "Jml", "Subtotal")
-        self.tree_detail = ttk.Treeview(detail_frame, columns=det_cols,
-                                         show="headings", style="Detail.Treeview")
-        self.tree_detail.heading("Barang",   text="Nama Barang")
-        self.tree_detail.heading("Jml",      text="Jml")
-        self.tree_detail.heading("Subtotal", text="Subtotal")
-        self.tree_detail.column("Barang",   width=140, anchor="w")
-        self.tree_detail.column("Jml",      width=40,  anchor="center")
-        self.tree_detail.column("Subtotal", width=90,  anchor="e")
-
-        sb_det = ttk.Scrollbar(detail_frame, orient="vertical", command=self.tree_detail.yview)
-        self.tree_detail.configure(yscrollcommand=sb_det.set)
-        sb_det.pack(side="right", fill="y")
-        self.tree_detail.pack(fill="both", expand=True)
-
-        # Total footer
-        self.lbl_total = tk.Label(right_panel, text="Total: -",
-                                   font=("Segoe UI", 11, "bold"),
-                                   bg=LIGHT_GRAY, fg=PRIMARY, anchor="e")
-        self.lbl_total.pack(fill="x", padx=12, pady=(4, 6))
-
-        # Tombol aksi
-        aksi_frame = tk.Frame(right_panel, bg=LIGHT_GRAY)
-        aksi_frame.pack(fill="x", padx=8, pady=(0, 10))
-
-        self.btn_terima = tk.Button(
-            aksi_frame, text="✅  TERIMA", font=("Segoe UI", 11, "bold"),
-            bg=ACCENT_G, fg=WHITE, relief="flat", pady=10, cursor="hand2",
-            state="disabled", activebackground=ACCENT_G_DK, activeforeground=WHITE,
-            command=self._terima_pesanan
-        )
-        self.btn_terima.pack(fill="x", pady=(0, 6))
-
-        self.btn_tolak = tk.Button(
-            aksi_frame, text="❌  TOLAK", font=("Segoe UI", 11, "bold"),
-            bg=PRIMARY, fg=WHITE, relief="flat", pady=10, cursor="hand2",
-            state="disabled", activebackground=PRIMARY_DK, activeforeground=WHITE,
-            command=self._tolak_pesanan
-        )
-        self.btn_tolak.pack(fill="x")
-
-    # ── Filter ────────────────────────────────────────────────────────────────
-    def _set_filter(self, key: str, init: bool = False):
-        self._filter_val = key
-        for k, btn in self.filter_btns.items():
-            if k == key:
-                btn.config(bg=PRIMARY, fg=WHITE)
+    def _set_filter(self, val):
+        self._filter_val = val
+        for k, btn in self.btn_filters.items():
+            if k == val:
+                btn.config(bg=SIDEBAR_COLOR, fg=WHITE)
             else:
-                btn.config(bg=LIGHT_GRAY, fg=DARK_TEXT)
-        if not init:
-            self._load_pesanan()
+                btn.config(bg="#F1F5F9", fg=TEXT_MUTED)
+        if hasattr(self, 'tree'): self._refresh_data()
 
-    # ── Data ──────────────────────────────────────────────────────────────────
-    def _load_pesanan(self):
-        self.selected_id = None
-        self._clear_detail()
-        for item in self.tree.get_children():
-            self.tree.delete(item)
+    def _refresh_data(self):
+        # Update Stats
+        all_p = execute_query("SELECT status FROM pesanan", fetch=True)
+        self.cards["total"].config(text=len(all_p))
+        self.cards["pending"].config(text=len([x for x in all_p if x['status'] == 'pending']))
+        self.cards["diterima"].config(text=len([x for x in all_p if x['status'] == 'diterima']))
+        self.cards["ditolak"].config(text=len([x for x in all_p if x['status'] == 'ditolak']))
 
-        try:
-            if self._filter_val == "semua":
-                rows = execute_query(
-                    "SELECT id_pesanan, tanggal, total_harga, status FROM pesanan ORDER BY tanggal DESC",
-                    fetch=True
-                )
-            else:
-                rows = execute_query(
-                    "SELECT id_pesanan, tanggal, total_harga, status FROM pesanan WHERE status=%s ORDER BY tanggal DESC",
-                    (self._filter_val,), fetch=True
-                )
-            for i, r in enumerate(rows):
-                total = f"Rp {r['total_harga']:,.0f}"
-                tag   = r["status"]
-                self.tree.insert("", "end", iid=str(r["id_pesanan"]),
-                                 values=(r["id_pesanan"], str(r["tanggal"])[:19],
-                                         total, r["status"].upper()),
-                                 tags=(tag, "alt" if i % 2 == 0 else ""))
+        # Load Table
+        for item in self.tree.get_children(): self.tree.delete(item)
+        query = "SELECT * FROM pesanan ORDER BY tanggal DESC"
+        if self._filter_val != "semua":
+            query = f"SELECT * FROM pesanan WHERE status='{self._filter_val}' ORDER BY tanggal DESC"
+        
+        rows = execute_query(query, fetch=True)
+        for r in rows:
+            self.tree.insert("", "end", iid=r['id_pesanan'], 
+                             values=(f"#{r['id_pesanan']}", r['tanggal'].strftime('%d %b %Y'), 
+                                     f"Rp {r['total_harga']:,.0f}", r['status'].upper()))
 
-            self.tree.tag_configure("pending",  foreground="#E65100")
-            self.tree.tag_configure("diterima", foreground=ACCENT_G)
-            self.tree.tag_configure("ditolak",  foreground=PRIMARY_DK)
-            self.tree.tag_configure("alt",      background=ROW_ALT)
-        except Exception as e:
-            messagebox.showerror("Error DB", str(e))
-
-    def _on_pesanan_select(self, _):
+    def _on_select(self, _):
         sel = self.tree.selection()
-        if not sel:
-            return
-        self.selected_id = int(sel[0])
-        self._load_detail(self.selected_id)
+        if not sel: return
+        self.selected_id = sel[0]
+        
+        # Load Detail Items
+        for w in self.item_list_frame.winfo_children(): w.destroy()
+        
+        items = execute_query("""SELECT b.nama_barang, dp.jumlah, dp.subtotal 
+                                 FROM detail_pesanan dp JOIN barang b ON dp.id_barang = b.id_barang 
+                                 WHERE dp.id_pesanan = %s""", (self.selected_id,), fetch=True)
+        
+        for item in items:
+            row = tk.Frame(self.item_list_frame, bg=WHITE, pady=5)
+            row.pack(fill="x")
+            tk.Label(row, text=f"{item['jumlah']}x {item['nama_barang']}", bg=WHITE, fg=TEXT_DARK, font=("Segoe UI", 9)).pack(side="left")
+            tk.Label(row, text=f"Rp {item['subtotal']:,.0f}", bg=WHITE, fg=TEXT_MUTED, font=("Segoe UI", 9)).pack(side="right")
 
-    def _load_detail(self, id_pesanan: int):
-        self._clear_detail()
-        try:
-            pesanan = execute_query(
-                "SELECT * FROM pesanan WHERE id_pesanan=%s", (id_pesanan,), fetch=True
-            )
-            if not pesanan:
-                return
-            p = pesanan[0]
-            status = p["status"]
+        # Button State
+        status = self.tree.item(self.selected_id)['values'][3].lower()
+        if status == "pending":
+            self.btn_approve.config(state="normal", bg=ACCENT_GREEN)
+            self.btn_reject.config(state="normal")
+        else:
+            self.btn_approve.config(state="disabled", bg="#CBD5E1")
+            self.btn_reject.config(state="disabled")
 
-            self.lbl_id.config(text=f"Pesanan #{p['id_pesanan']}")
-            tgl    = str(p["tanggal"])[:19]
-            total  = f"Rp {p['total_harga']:,.0f}"
-            self.lbl_status.config(
-                text=f"📅 {tgl}   |   Status: {status.upper()}",
-                fg=STATUS_COLOR.get(status, GRAY_TEXT)
-            )
-            self.lbl_total.config(text=f"Total: {total}")
-
-            # Aktifkan tombol hanya jika pending
-            if status == "pending":
-                self.btn_terima.config(state="normal")
-                self.btn_tolak.config(state="normal")
-            else:
-                self.btn_terima.config(state="disabled")
-                self.btn_tolak.config(state="disabled")
-
-            # Detail items
-            detail_rows = execute_query(
-                """SELECT dp.jumlah, dp.subtotal, b.nama_barang
-                   FROM detail_pesanan dp
-                   JOIN barang b ON dp.id_barang = b.id_barang
-                   WHERE dp.id_pesanan = %s""",
-                (id_pesanan,), fetch=True
-            )
-            for dr in detail_rows:
-                sub = f"Rp {dr['subtotal']:,.0f}"
-                self.tree_detail.insert("", "end",
-                                        values=(dr["nama_barang"], dr["jumlah"], sub))
-        except Exception as e:
-            messagebox.showerror("Error DB", str(e))
-
-    def _clear_detail(self):
-        for item in self.tree_detail.get_children():
-            self.tree_detail.delete(item)
-        self.lbl_id.config(text="Pilih pesanan →")
-        self.lbl_status.config(text="", fg=GRAY_TEXT)
-        self.lbl_total.config(text="Total: -")
-        self.btn_terima.config(state="disabled")
-        self.btn_tolak.config(state="disabled")
-
-    # ── Aksi ──────────────────────────────────────────────────────────────────
     def _terima_pesanan(self):
-        if not self.selected_id:
-            return
-        if not messagebox.askyesno("Konfirmasi",
-                                    f"Terima pesanan #{self.selected_id}?\n\nStok barang akan dikurangi.",
-                                    parent=self):
-            return
+        if not messagebox.askyesno("Konfirmasi", "Terima pesanan ini? Stok akan otomatis terpotong."): return
         try:
-            conn   = get_connection()
-            cursor = conn.cursor(dictionary=True)
-
-            # Ambil detail pesanan
-            cursor.execute(
-                "SELECT id_barang, jumlah FROM detail_pesanan WHERE id_pesanan=%s",
-                (self.selected_id,)
-            )
-            details = cursor.fetchall()
-
-            # Cek stok cukup
-            for d in details:
-                cursor.execute("SELECT nama_barang, stok FROM barang WHERE id_barang=%s", (d["id_barang"],))
-                barang = cursor.fetchone()
-                if barang["stok"] < d["jumlah"]:
-                    messagebox.showwarning(
-                        "Stok Tidak Cukup",
-                        f"Stok \"{barang['nama_barang']}\" tidak cukup!\n"
-                        f"Tersedia: {barang['stok']}, Dibutuhkan: {d['jumlah']}",
-                        parent=self
-                    )
-                    cursor.close()
-                    conn.close()
-                    return
-
-            # Kurangi stok semua item
-            for d in details:
-                cursor.execute(
-                    "UPDATE barang SET stok = stok - %s WHERE id_barang=%s",
-                    (d["jumlah"], d["id_barang"])
-                )
-
-            # Update status pesanan
-            cursor.execute(
-                "UPDATE pesanan SET status='diterima' WHERE id_pesanan=%s",
-                (self.selected_id,)
-            )
-            conn.commit()
-            cursor.close()
-            conn.close()
-
-            messagebox.showinfo("Berhasil",
-                                f"✅ Pesanan #{self.selected_id} DITERIMA!\nStok berhasil dikurangi.",
-                                parent=self)
-            self._refresh()
-
-        except Exception as e:
-            messagebox.showerror("Error", str(e), parent=self)
+            conn = get_connection(); cursor = conn.cursor(dictionary=True)
+            cursor.execute("SELECT id_barang, jumlah FROM detail_pesanan WHERE id_pesanan=%s", (self.selected_id,))
+            for d in cursor.fetchall():
+                cursor.execute("UPDATE barang SET stok = stok - %s WHERE id_barang=%s", (d['jumlah'], d['id_barang']))
+            cursor.execute("UPDATE pesanan SET status='diterima' WHERE id_pesanan=%s", (self.selected_id,))
+            conn.commit(); conn.close()
+            self._refresh_data()
+            messagebox.showinfo("Sukses", "Pesanan berhasil diterima!")
+        except Exception as e: messagebox.showerror("Error", str(e))
 
     def _tolak_pesanan(self):
-        if not self.selected_id:
-            return
-        if not messagebox.askyesno("Konfirmasi",
-                                    f"Tolak pesanan #{self.selected_id}?\n\nStok tidak akan berubah.",
-                                    parent=self):
-            return
-        try:
-            execute_query(
-                "UPDATE pesanan SET status='ditolak' WHERE id_pesanan=%s",
-                (self.selected_id,)
-            )
-            messagebox.showinfo("Info",
-                                f"❌ Pesanan #{self.selected_id} DITOLAK.",
-                                parent=self)
-            self._refresh()
-        except Exception as e:
-            messagebox.showerror("Error", str(e), parent=self)
-
-    def _refresh(self):
-        self.selected_id = None
-        self._clear_detail()
-        self._load_pesanan()
+        if not messagebox.askyesno("Konfirmasi", "Tolak pesanan ini?"): return
+        execute_query("UPDATE pesanan SET status='ditolak' WHERE id_pesanan=%s", (self.selected_id,))
+        self._refresh_data()
